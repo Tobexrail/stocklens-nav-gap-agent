@@ -1,0 +1,8 @@
+.env
+__pycache__/
+.venv/
+agent.log
+agent/launcher.py
+.agent.pid
+private_keys.json
+*.pyc
