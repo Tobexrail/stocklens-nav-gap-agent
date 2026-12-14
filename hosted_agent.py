@@ -329,7 +329,10 @@ def answer(query, rows=None):
     )
 
 # --- Agentverse hosted agent (platform provides identity; no seed/port/mailbox) ---
-agent = Agent()
+try:
+    agent  # Agentverse hosted runner preloads its wrapped agent (has startup/shutdown)
+except NameError:
+    agent = Agent()
 protocol = Protocol(spec=chat_protocol_spec)
 
 
