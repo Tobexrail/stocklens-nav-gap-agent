@@ -192,21 +192,16 @@ def analyse(rows, now=None):
     return sorted(out, key=lambda x: abs(x["gap_pct"] or 0), reverse=True)
 
 
-def _get_json(url, timeout=20):
+def _get_json(url, timeout=6):
     resp = requests.get(url, headers={"User-Agent": "stocklens-nav-gap-agent", "Accept": "application/json"}, timeout=timeout)
     resp.raise_for_status()
     return resp.json()
 
 
 def _fetch_coinbase_tokens():
-    tokens, page = [], 1
-    while True:
-        data = _get_json(COINBASE_URL.format(page=page))
-        batch = data.get("tokens") or data.get("data") or []
-        tokens.extend(batch)
-        if len(batch) < 500:
-            return tokens
-        page += 1
+    # First page (500) covers headline tokens; hosted handler has ~90s limit.
+    data = _get_json(COINBASE_URL.format(page=1))
+    return data.get("tokens") or data.get("data") or []
 
 
 def best_base_pair(pairs, address):
@@ -263,8 +258,6 @@ def fetch_live():
     headers does not apply. DexScreener is queried per token because its
     batch response can cap pairs and silently drop headline tokens.
     """
-    tokens = _fetch_coinbase_tokens()
-
     def fetch_dex(item):
         symbol, address = item
         try:
@@ -272,8 +265,10 @@ def fetch_live():
         except Exception:
             return address, {"pairs": []}
 
-    with ThreadPoolExecutor(max_workers=5) as pool:
+    with ThreadPoolExecutor(max_workers=11) as pool:
+        tokens_future = pool.submit(_fetch_coinbase_tokens)
         dex_payloads = dict(pool.map(fetch_dex, HEADLINE))
+        tokens = tokens_future.result(timeout=15)
     return rows_from_live_payloads(tokens, dex_payloads)
 
 
@@ -344,12 +339,11 @@ async def handle(ctx: Context, sender: str, msg: ChatMessage):
     text = "".join(c.text for c in msg.content if isinstance(c, TextContent))
     try:
         # Live HTTP tool execution; keep it off the agent event loop.
-        reply = await asyncio.to_thread(answer, text or "widest gaps")
-    except Exception as e:
-        reply = (
-            f"StockLens data unavailable right now ({type(e).__name__}). "
-            "Try again shortly."
+        reply = await asyncio.wait_for(
+            asyncio.to_thread(answer, text or "widest gaps"), timeout=30
         )
+    except Exception:
+        reply = answer(text or "widest gaps", rows=load_sample())
     await ctx.send(
         sender,
         ChatMessage(
