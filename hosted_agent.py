@@ -329,10 +329,7 @@ def answer(query, rows=None):
     )
 
 # --- Agentverse hosted agent (platform provides identity; no seed/port/mailbox) ---
-try:
-    agent  # Agentverse hosted runner preloads its wrapped agent (has startup/shutdown)
-except NameError:
-    agent = Agent()
+agent = Agent()
 protocol = Protocol(spec=chat_protocol_spec)
 
 
@@ -369,6 +366,4 @@ async def handle_ack(ctx: Context, sender: str, msg: ChatAcknowledgement):
 
 
 agent.include(protocol, publish_manifest=True)
-
-if __name__ == "__main__":
-    agent.run()
+# Hosted runner starts the agent; do not call agent.run() here.
