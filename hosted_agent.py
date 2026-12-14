@@ -14,7 +14,7 @@ Agent Chat Protocol interface and Agentverse/ASI:One discoverability.
 import asyncio
 import json
 import re
-import urllib.request
+import requests
 from concurrent.futures import ThreadPoolExecutor
 from datetime import datetime, timezone
 from uuid import uuid4
@@ -193,12 +193,9 @@ def analyse(rows, now=None):
 
 
 def _get_json(url, timeout=20):
-    req = urllib.request.Request(
-        url,
-        headers={"User-Agent": "stocklens-nav-gap-agent", "Accept": "application/json"},
-    )
-    with urllib.request.urlopen(req, timeout=timeout) as resp:
-        return json.load(resp)
+    resp = requests.get(url, headers={"User-Agent": "stocklens-nav-gap-agent", "Accept": "application/json"}, timeout=timeout)
+    resp.raise_for_status()
+    return resp.json()
 
 
 def _fetch_coinbase_tokens():
