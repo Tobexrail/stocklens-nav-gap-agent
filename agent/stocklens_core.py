@@ -7,12 +7,13 @@ this Python agent wrapper, intent parsing, ACP chat interface.
 """
 import json
 import re
+import urllib.parse
 import urllib.request
 from concurrent.futures import ThreadPoolExecutor
 from datetime import datetime, timezone
 from pathlib import Path
 
-COINBASE_URL = "https://api.coinbase.com/v1/tokenized-stocks?page={page}&page_size=500"
+COINBASE_URL = "https://api.coinbase.com/v1/tokenized-stocks?page_size=500"
 DEX_URL = "https://api.dexscreener.com/latest/dex/tokens/{address}"
 LIQ_FLOOR, VOL_FLOOR = 50_000, 25_000  # StockLens floors (13 Dec threat model)
 SAMPLE_PATH = Path(__file__).resolve().parent.parent / "data" / "sample-nav-gaps.json"
@@ -96,14 +97,22 @@ def _get_json(url, timeout=20):
 
 
 def _fetch_coinbase_tokens():
-    tokens, page = [], 1
-    while True:
-        data = _get_json(COINBASE_URL.format(page=page))
-        batch = data.get("tokens") or data.get("data") or []
-        tokens.extend(batch)
-        if len(batch) < 500:
+    # Coinbase paginates by cursor, not page number: follow
+    # next_page_token -> page_token until omitted (fixed 15 Dec 2026;
+    # the old ?page=N loop never advanced past the first 500 tokens
+    # and would not terminate once the list passed 500).
+    tokens, seen, page_token = [], set(), None
+    for _ in range(20):
+        url = COINBASE_URL
+        if page_token:
+            url += "&page_token=" + urllib.parse.quote(page_token, safe="")
+        data = _get_json(url)
+        tokens.extend(data.get("tokens") or data.get("data") or [])
+        page_token = data.get("next_page_token")
+        if not page_token or page_token in seen:
             return tokens
-        page += 1
+        seen.add(page_token)
+    return tokens
 
 
 def best_base_pair(pairs, address):
@@ -189,13 +198,21 @@ def _requested_row(query, rows):
     return None
 
 
+def _gap_word(gap):
+    """Plain-words label so a signed percentage needs no decoding."""
+    if gap is None or abs(gap) < 0.005:
+        return "in line with NAV"
+    return f"{abs(gap):.3f}% {'premium to' if gap > 0 else 'discount to'} NAV"
+
+
 def answer(query, rows=None):
     """Answer from live data by default; sample data is labelled if used."""
     source_note = ""
     if rows is None:
         try:
             rows = fetch_live()
-            source_note = "Live Coinbase NAV + DexScreener Base prices. "
+            checked = datetime.now(timezone.utc).strftime("%d %b %Y %H:%M UTC")
+            source_note = f"Live Coinbase NAV + DexScreener Base prices, checked {checked}. "
         except Exception:
             rows = load_sample()
             source_note = (
@@ -208,22 +225,31 @@ def answer(query, rows=None):
     if r:
         return (
             f"{source_note}{r['symbol']} ({r['name']}): DEX ${r['dex_price_usd']:,.2f} "
-            f"vs NAV ${r['nav_price_usd']:,.2f} = gap {r['gap_pct']:+.3f}%. "
+            f"vs NAV ${r['nav_price_usd']:,.2f} = gap {r['gap_pct']:+.3f}% "
+            f"({_gap_word(r['gap_pct'])}). "
+            "NAV is the underlying stock's reference value; DEX is the "
+            "on-chain trading price. "
             f"{'⚠ NAV stale (weekend/prior close). ' if r['stale_nav'] else ''}"
             f"{'⚠ Thin market — treat gap with caution. ' if r['thin_market'] else ''}"
             f"Liquidity ${r['liquidity_usd']:,.0f}, 24h vol ${r['volume_24h_usd']:,.0f}. "
+            f"{'NAV updated ' + str(r['nav_price_updated_at']) + '. ' if r.get('nav_price_updated_at') else ''}"
             "Not financial advice."
         )
 
     top = [r for r in analysed if not r["thin_market"]][:5]
     lines = [
-        f"{r['symbol']}: {r['gap_pct']:+.3f}%{' (stale NAV)' if r['stale_nav'] else ''}"
-        for r in top
+        f"{i}. {r['symbol']}: {r['gap_pct']:+.3f}% ({_gap_word(r['gap_pct'])})"
+        f"{' (stale NAV)' if r['stale_nav'] else ''}"
+        for i, r in enumerate(top, 1)
     ]
     return (
-        f"{source_note}Widest tokenised-stock NAV gaps (liquid only):\n"
+        f"{source_note}Widest tokenised-stock NAV gaps "
+        "(liquid only = liquidity $50K+ and 24h volume $25K+, widest first):\n"
         + "\n".join(lines)
-        + "\nAsk about a ticker, e.g. 'AAPL gap?' Not financial advice."
+        + "\nNAV is the underlying stock's reference value; a premium means "
+        "the on-chain price is above it, a discount below it."
+        "\nAsk about a ticker, e.g. 'AAPL gap?', 'TSLA gap?' or "
+        "'NVDA gap?' Not financial advice."
     )
 
 
